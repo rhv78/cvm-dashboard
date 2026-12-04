@@ -61,6 +61,21 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
 .av-previa-vals{display:flex;flex-wrap:wrap;gap:16px;margin-top:5px;font-family:'IBM Plex Mono',monospace;font-size:14px;font-weight:600}
 .av-previa-nota{font-size:10px;color:#8c7c5e;margin-top:6px;line-height:1.6}
 @media(max-width:600px){main{padding:14px}header{padding:12px 14px}.pie-wrap{grid-template-columns:1fr}}
+.cal-sel{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
+.cal-sel .tab{font-size:10px;padding:4px 10px}
+.cal-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px}
+.cal-mes-h{display:flex;justify-content:space-between;align-items:baseline;font-family:'IBM Plex Mono',monospace;font-size:11px;font-weight:700;color:#dde2f0;margin-bottom:6px;text-transform:uppercase;letter-spacing:.06em}
+.cal-mes-h .tot{font-size:11px}
+.cal-wk{display:grid;grid-template-columns:repeat(5,1fr);gap:3px}
+.cal-dow{font-family:'IBM Plex Mono',monospace;font-size:9px;color:#5c6680;text-align:center;padding-bottom:2px}
+.cal-d{position:relative;border-radius:4px;height:40px;background:#141b2e;display:flex;align-items:center;justify-content:center;font-family:'IBM Plex Mono',monospace;font-size:11px;font-weight:600;cursor:default}
+.cal-d .n{position:absolute;top:2px;left:4px;font-size:8px;font-weight:400;color:#8892a8}
+.cal-d.vazio{background:transparent}
+.cal-d.sem{color:#3d4660;font-weight:400}
+.cal-d .mk{position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%}
+.cal-leg{display:flex;flex-wrap:wrap;gap:14px;margin-top:14px;font-size:10px;color:#8892a8;font-family:'IBM Plex Mono',monospace}
+.cal-leg span{display:inline-flex;align-items:center;gap:5px}
+.cal-leg i{display:inline-block;width:8px;height:8px;border-radius:50%}
 </style>
 </head>
 <body>
@@ -69,7 +84,7 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
     <div class="logo">&#128202; Dashboard CVM &middot; Rentabilidade 2026</div>
     <div class="sub" id="headerSub"></div>
   </div>
-  <div class="gerado">Gerado em 04/12/2026 13:26 &nbsp;·&nbsp; Última publicação CVM: 2026-12-01</div>
+  <div class="gerado">Gerado em 04/12/2026 13:41 &nbsp;·&nbsp; Última publicação CVM: 2026-12-01</div>
 </header>
 <main>
 <div class="aviso"><div class="av-top">&#9888;&#65039; Dados parciais &mdash; consolidado congelado em 01/12/2026</div><div class="av-txt">A CVM ja publicou ate 02/12/2026, mas 1 fundo ainda nao entregou o informe. O total da carteira so avanca quando todos publicarem.</div><ul class="av-lista"><li><span class="av-sq" style="background:#1D9E75"></span><b>Lagunna_78</b> &mdash; ultimo informe em 01/12/2026</li></ul><div class="av-previa"><div class="av-previa-lbl">Previa em 02/12/2026 &mdash; parcial, nao oficial</div><div class="av-previa-vals"><span>R$ 371.869,65</span><span class="pos">+8.6078%</span><span class="pos">+R$ 29.740,23</span></div><div class="av-previa-nota">Os fundos sem informe entram com o ultimo patrimonio conhecido, entao contribuem com 0% de variacao no periodo em aberto. O numero tende a subestimar a carteira.</div></div></div>
@@ -84,7 +99,8 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
       <button class="tab"        onclick="setTab('diario')">Variacao diaria %</button>
     </div>
     <div class="legend" id="legend"></div>
-    <div style="position:relative;width:100%;height:400px">
+    <div id="calDiario" style="display:none"></div>
+    <div id="mainWrap" style="position:relative;width:100%;height:400px">
       <canvas id="mainChart" role="img" aria-label="Grafico de evolucao dos fundos em 2026"></canvas>
     </div>
   </div>
@@ -246,11 +262,84 @@ function renderMain(tab){
   });
 }
 
+// ── CALENDARIO DE VARIACAO DIARIA ────────────────────────────────────────────
+// Mostra cada dia util com o numero da variacao (%), cor verde/vermelha
+// proporcional ao tamanho do movimento. Ponto no canto = resgate/aporte/come-cotas.
+const CAL_SERIES = [
+  {nome:'Carteira Total', color:TOTAIS.cart_color, hist:CARTV},
+  {nome:'RF CDI',         color:TOTAIS.cdi_color,  hist:RF.filter(h=>h.dt<=ULTIMA_DT)},
+  ...GRUPOS.map(g=>({nome:g.nome_curto, color:g.color, hist:g.historico.filter(h=>h.dt<=ULTIMA_DT)})),
+];
+let calSel = 0;
+const MESES = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+const fmtNum = (v,d)=>(v>0?'+':'')+Number(v).toLocaleString('pt-BR',{minimumFractionDigits:d,maximumFractionDigits:d});
+
+function renderCal(){
+  const box = document.getElementById('calDiario');
+  const serie = CAL_SERIES[calSel];
+  const mapa = {}; serie.hist.forEach(h=>{ mapa[h.dt]=h.var_diaria; });
+  const mapaC = {}; CARTV.forEach(h=>{ mapaC[h.dt]=h; });
+  const todas = CAL_SERIES.map(s=>{ const m={}; s.hist.forEach(h=>{m[h.dt]=h.var_diaria;}); return m; });
+
+  // escala de cor: percentil 90 do |var| da serie (evita que um dia extremo apague o resto)
+  const abs = serie.hist.slice(1).map(h=>Math.abs(h.var_diaria)).filter(v=>v>0).sort((a,b)=>a-b);
+  const esc = abs.length ? Math.max(abs[Math.floor(abs.length*0.9)], 0.01) : 1;
+  const cor = v=>{
+    const a = Math.min(Math.abs(v)/esc,1)*0.75+0.12;
+    return v>=0 ? `rgba(29,158,117,${a.toFixed(2)})` : `rgba(216,90,48,${a.toFixed(2)})`;
+  };
+
+  let html = '<div class="cal-sel">' + CAL_SERIES.map((s,i)=>
+    `<button class="tab${i===calSel?' active':''}" onclick="calSel=${i};renderCal()">`+
+    `<span class="legend-sq" style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${s.color}"></span>${s.nome}</button>`).join('') + '</div>';
+
+  html += '<div class="cal-grid">';
+  const ini = new Date(serie.hist[0].dt+'T12:00:00'); ini.setDate(ini.getDate()+1);
+  const fim = new Date(ULTIMA_DT+'T12:00:00');
+  for(let y=ini.getFullYear(), m=ini.getMonth(); new Date(y,m,1)<=fim; m===11?(y++,m=0):m++){
+    let cells='', fator=1, tem=false;
+    const d1 = new Date(y,m,1,12);
+    let dow = d1.getDay(); // 0 dom .. 6 sab
+    const pad = (dow===0||dow===6) ? 0 : dow-1;
+    for(let k=0;k<pad;k++) cells+='<div class="cal-d vazio"></div>';
+    for(let d=new Date(d1); d.getMonth()===m && d<=fim; d.setDate(d.getDate()+1)){
+      const wd=d.getDay(); if(wd===0||wd===6) continue;
+      const dt = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+      const v = mapa[dt];
+      if(v===undefined){
+        cells+=`<div class="cal-d sem" title="${dt.split('-').reverse().join('/')} · sem dado (feriado ou sem publicacao)"><span class="n">${d.getDate()}</span>–</div>`;
+        continue;
+      }
+      tem=true; fator*=1+v/100;
+      const hc = mapaC[dt]||{};
+      let tip = dt.split('-').reverse().join('/');
+      CAL_SERIES.forEach((s,i)=>{ if(todas[i][dt]!==undefined) tip+=`\n${s.nome}: ${fmtNum(todas[i][dt],4)}%`; });
+      let mk='';
+      if(hc.resg>0){ tip+='\nResgate: −'+fmtBRL(hc.resg); mk='#D85A30'; }
+      if(hc.capt>0){ tip+='\nAporte: +'+fmtBRL(hc.capt); mk=mk||'#1D9E75'; }
+      if(hc.cc>0)  { tip+='\nCome-cotas (IR): −'+fmtBRL(hc.cc); mk=mk||'#7F77DD'; }
+      cells+=`<div class="cal-d" style="background:${cor(v)};color:#fff" title="${tip}"><span class="n">${d.getDate()}</span>${fmtNum(v,2)}${mk?`<span class="mk" style="background:${mk};border:1px solid #fff"></span>`:''}</div>`;
+    }
+    const tot=(fator-1)*100;
+    html += `<div><div class="cal-mes-h"><span>${MESES[m]} ${y}</span>${tem?`<span class="tot ${tot>=0?'pos':'neg'}">${fmtNum(tot,2)}%</span>`:''}</div>`+
+      '<div class="cal-wk">'+['Seg','Ter','Qua','Qui','Sex'].map(x=>`<div class="cal-dow">${x}</div>`).join('')+cells+'</div></div>';
+  }
+  html += '</div>';
+  html += '<div class="cal-leg"><span>Valores em % do dia · total do mes composto ao lado do nome · passe o mouse para ver todas as series</span>'+
+    '<span><i style="background:#D85A30"></i>resgate</span><span><i style="background:#1D9E75"></i>aporte</span><span><i style="background:#7F77DD"></i>come-cotas</span></div>';
+  box.innerHTML = html;
+}
+
 function setTab(tab){
   curTab=tab;
   document.querySelectorAll('.cbox .tab-row .tab').forEach((b,i)=>{
-    b.classList.toggle('active',['acum','patrim','diario'][i]===tab);
+    if(i<3) b.classList.toggle('active',['acum','patrim','diario'][i]===tab);
   });
+  const cal = tab==='diario';
+  document.getElementById('calDiario').style.display = cal?'block':'none';
+  document.getElementById('mainWrap').style.display  = cal?'none':'block';
+  document.getElementById('legend').style.display    = cal?'none':'flex';
+  if(cal){ renderCal(); return; }
   renderMain(tab);
 }
 renderMain('acum');
