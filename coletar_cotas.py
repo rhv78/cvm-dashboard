@@ -196,20 +196,34 @@ def salvar_cdi(linhas):
 def normcnpj(s):
     return "".join(c for c in (s or "") if c.isdigit())
 
+CVM_TENTATIVAS = 4
+CVM_BACKOFF = 15   # segundos: 15s, 30s, 45s
+
 def baixar_mes(mes):
+    """Baixa e descompacta o informe diario do mes. Retorna o CSV em texto,
+    None se o arquivo ainda nao existe (404), ou levanta excecao se todas as
+    tentativas falharem (servidor fora, timeout, ZIP corrompido/incompleto)."""
     url = BASE_URL + f"inf_diario_fi_{mes}.zip"
-    print(f"  Baixando {mes}...")
-    r = requests.get(url, timeout=180)
-    if r.status_code == 404:
-        print(f"  {mes} ainda nao disponivel.")
-        return None
-    r.raise_for_status()
-    print(f"  OK — {len(r.content)//1024} KB")
-    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
-        csvname = next(n for n in z.namelist() if n.endswith(".csv"))
-        with z.open(csvname) as f:
-            content = f.read().decode("latin-1")
-    return content
+    for tentativa in range(1, CVM_TENTATIVAS + 1):
+        try:
+            print(f"  Baixando {mes} (tentativa {tentativa}/{CVM_TENTATIVAS})...")
+            r = requests.get(url, timeout=180)
+            if r.status_code == 404:
+                print(f"  {mes} ainda nao disponivel.")
+                return None
+            r.raise_for_status()
+            print(f"  OK — {len(r.content)//1024} KB")
+            with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+                csvname = next(n for n in z.namelist() if n.endswith(".csv"))
+                with z.open(csvname) as f:
+                    return f.read().decode("latin-1")
+        except Exception as e:
+            print(f"  ERRO ao baixar {mes}: {e}")
+            if tentativa < CVM_TENTATIVAS:
+                espera = CVM_BACKOFF * tentativa
+                print(f"  Nova tentativa em {espera}s...")
+                time.sleep(espera)
+    raise RuntimeError(f"Falha ao baixar {mes} apos {CVM_TENTATIVAS} tentativas")
 
 def processar(csv_text, cnpjs):
     linhas = csv_text.replace("\r","").split("\n")
@@ -246,8 +260,12 @@ def main():
             todos.extend(rows)
             print(f"  {len(rows)} registros dos fundos")
         except Exception as e:
+            # Antes: 'break' silencioso -> dashboard publicado sem o mes.
+            # Agora: aborta, o workflow falha (GitHub avisa por e-mail) e o
+            # dashboard anterior continua no ar ate a proxima execucao.
             print(f"  ERRO em {mes}: {e}")
-            break
+            print("ABORTANDO: dados incompletos, o dashboard nao sera atualizado.")
+            return False
 
     if not todos:
         print("Nenhum dado encontrado.")
@@ -279,4 +297,5 @@ def main():
     return True
 
 if __name__ == "__main__":
-    main()
+    import sys
+    sys.exit(0 if main() else 1)
