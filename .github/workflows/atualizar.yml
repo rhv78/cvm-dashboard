@@ -31,23 +31,64 @@ jobs:
       - name: Deps
         run: pip install pandas requests
 
-      - name: Cotas
-        run: python coletar_cotas.py
+      # Pagina principal (docs/index.html) = ano corrente.
+      # Ano anterior = docs/AAAA/index.html, atualizado ate 31/01 para pegar
+      # informes atrasados da CVM e depois congelado como fechou o ano.
+      - name: Coleta e gera
+        run: |
+          ANO=$(TZ=America/Sao_Paulo date +%Y)
+          MD=$(TZ=America/Sao_Paulo date +%m%d)
+          ANT=$((ANO-1))
+          tem_config() { python -c "import sys, config_anos; sys.exit(0 if $1 in config_anos.CONFIG else 1)"; }
 
-      - name: Verifica CSV
-        run: ls -la output/ && wc -l output/cotas_fundos_2026_consolidado.csv
+          # 1) Arquivo do ano anterior
+          if [ "$MD" -le 131 ] && tem_config $ANT; then
+            echo "::group::Arquivo $ANT"
+            if python coletar_cotas.py $ANT && python gerar_dashboard.py $ANT; then
+              mkdir -p docs/$ANT
+              cp output/index.html docs/$ANT/index.html
+              cp output/fechamento_$ANT.json docs/$ANT/fechamento.json
+            else
+              echo "::warning::Arquivo $ANT nao atualizado nesta execucao; mantida a versao anterior"
+            fi
+            echo "::endgroup::"
+          fi
 
-      - name: Dashboard
-        run: python gerar_dashboard.py
+          # 2) Ano corrente
+          echo "::group::Ano $ANO"
+          set +e; python coletar_cotas.py $ANO; rc=$?; set -e
+          if [ $rc -eq 0 ]; then
+            python gerar_dashboard.py $ANO
+            mkdir -p docs/$ANO
+            cp output/index.html docs/index.html
+            cp output/fechamento_$ANO.json docs/$ANO/fechamento.json
+            PRINCIPAL=$ANO
+          elif [ $rc -eq 2 ] && [ -f docs/$ANT/index.html ]; then
+            echo "::notice::$ANO ainda sem dados na CVM; pagina principal segue com $ANT"
+            cp docs/$ANT/index.html docs/index.html
+            PRINCIPAL=$ANT
+          else
+            echo "::error::Coleta de $ANO falhou; dashboard nao atualizado"
+            exit 1
+          fi
+          echo "::endgroup::"
+          mkdir -p docs/controle
+          cp docs/index.html docs/controle/index.html
 
-      - name: Verifica HTML
-        run: ls -la output/
+          # 3) Abas de ano: principal + anos arquivados (docs/AAAA/index.html)
+          python - "$PRINCIPAL" <<'PY'
+          import json, os, sys
+          p = int(sys.argv[1])
+          anos = {p} | {int(d) for d in os.listdir("docs")
+                        if d.isdigit() and os.path.isfile(f"docs/{d}/index.html")}
+          anos = sorted(anos, reverse=True)
+          with open("docs/anos.json", "w") as f:
+              json.dump({"principal": p, "anos": anos}, f)
+          print("Abas:", anos, "| principal:", p)
+          PY
 
       - name: Publica
         run: |
-          mkdir -p docs/controle
-          cp output/index.html docs/index.html
-          cp output/index.html docs/controle/index.html
           git config user.name "github-actions"
           git config user.email "actions@github.com"
           git add docs/

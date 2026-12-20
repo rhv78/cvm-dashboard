@@ -1,0 +1,85 @@
+name: Teste dashboard 2027 (temporario)
+
+on:
+  push:
+    branches: [dashboard-2027]
+
+jobs:
+  teste:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pandas requests
+
+      - name: Coleta 2026 (codigo novo)
+        run: python coletar_cotas.py 2026
+
+      - name: Regressao 2026 - script atual (main) x novo
+        run: |
+          git show origin/main:gerar_dashboard.py > /tmp/gerar_antigo.py
+          python /tmp/gerar_antigo.py > /tmp/log_antigo.txt
+          cp output/index.html /tmp/antigo.html
+          python gerar_dashboard.py 2026 > /tmp/log_novo.txt
+          cp output/index.html /tmp/novo.html
+          python - <<'PY'
+          import re, sys
+          a = open("/tmp/antigo.html", encoding="utf-8").read()
+          b = open("/tmp/novo.html", encoding="utf-8").read()
+          def dados(h):
+              return {k: v for k, v in re.findall(r"^const (DADOS|GRUPOS|RF|CART|MOVS|TOTAIS)\s*=\s*(.*);$", h, re.M)}
+          da, db = dados(a), dados(b)
+          print("blocos de dados:", sorted(da))
+          ok = len(da) == 6 and da == db
+          for k in sorted(set(da) | set(db)):
+              print(f"  {k:7s} {'IGUAL' if da.get(k) == db.get(k) else 'DIFERENTE'}  ({len(da.get(k,''))} x {len(db.get(k,''))} chars)")
+          # Fora os dados: so pode ter mudado o timestamp e as abas de ano
+          la = [l for l in a.splitlines() if "Gerado em" not in l]
+          lb = [l for l in b.splitlines() if "Gerado em" not in l]
+          import difflib
+          diff = [l for l in difflib.unified_diff(la, lb, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
+          print(f"linhas diferentes fora dos dados: {len(diff)}")
+          for l in diff: print("   ", l[:160])
+          sys.exit(0 if ok else 1)
+          PY
+          cp output/fechamento_2026.json /tmp/
+          cat output/fechamento_2026.json
+          grep -E "TOTAL|CARTEIRA|RF CDI  R" /tmp/log_novo.txt
+
+      - name: 2027 sem dados ainda -> coletor sai com codigo 2
+        run: |
+          set +e; python coletar_cotas.py 2027; rc=$?; set -e
+          echo "codigo de saida: $rc"; test $rc -eq 2
+
+      - name: Simulacao 2027 (dados fake a partir do fim de 2026)
+        run: |
+          mkdir -p docs/2026 && cp /tmp/fechamento_2026.json docs/2026/fechamento.json
+          python - <<'PY'
+          import pandas as pd
+          df = pd.read_csv("output/cotas_fundos_2026_consolidado.csv", sep=";", encoding="utf-8-sig", dtype=str)
+          dts = sorted(df["DT_COMPTC"].str.strip().unique())[-5:]
+          novos = ["2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"]
+          partes = []
+          for i, (d, n) in enumerate(zip(dts, novos)):
+              x = df[df["DT_COMPTC"].str.strip() == d].copy()
+              f = 1 + 0.0005 * (i + 1)
+              for c in ("VL_QUOTA", "VL_PATRIM_LIQ"):
+                  x[c] = (pd.to_numeric(x[c].str.replace(",", "."), errors="coerce") * f).round(8).astype(str)
+              for c in [c for c in x.columns if "CAPTC" in c or "RESG" in c]:
+                  x[c] = "0"
+              x["DT_COMPTC"] = n
+              partes.append(x)
+          pd.concat(partes).to_csv("output/cotas_fundos_2027_consolidado.csv", sep=";", index=False, encoding="utf-8-sig")
+          print("datas reais usadas:", dts)
+          PY
+          sed -i 's/"RF_SAQUES": \[$/"RF_SAQUES": [("2027-01-06", 50000.00),/' config_anos.py
+          python gerar_dashboard.py 2027 | tee /tmp/log_2027.txt
+          grep -q "Rentabilidade 2027" output/index.html
+          grep -q "ANO_PAGINA = 2027" output/index.html
+          grep -E "herdado|Grupo|TOTAL|CARTEIRA|RF CDI  R|SEM DADOS|ERRO|ATENCAO" /tmp/log_2027.txt || true
+          cat output/fechamento_2027.json

@@ -1,10 +1,11 @@
 """
-Gerador de Dashboard CVM 2026
-Le o CSV consolidado gerado pelo cotas_cvm_app.py e gera um HTML
+Gerador de Dashboard CVM (um ano por execucao)
+Le o CSV consolidado gerado pelo coletar_cotas.py e gera um HTML
 com graficos interativos de rentabilidade real dos fundos.
 
-Uso: python gerar_dashboard_cvm.py
-O dashboard HTML sera aberto automaticamente no browser.
+Uso: python gerar_dashboard.py [ANO]     (padrao: 2026)
+As regras de cada ano (fundos, saques da RF, incorporacoes...) ficam em
+config_anos.py. Saida: output/index.html e output/fechamento_<ANO>.json.
 """
 
 import pandas as pd
@@ -18,39 +19,27 @@ from datetime import datetime, timezone, timedelta
 # ──────────────────────────────────────────────────────────────────────────────
 
 _BASE = os.getcwd()
-CSV_PATH = os.path.join(_BASE, "output", "cotas_fundos_2026_consolidado.csv")
 
-# Fundos da carteira. Nos fundos exclusivos voce e o unico cotista, entao a
-# quantidade de cotas e o patrimonio vem da propria CVM (PL / ESCALA).
-# Fundos abertos (com outros cotistas) ficam em POSICOES_FIXAS mais abaixo.
-FUNDOS = [
-    "63662461000140",   # Lagunna_78
-    "63110432000175",   # Neblina_78
-    "63105699000174",   # Neblina_Equity_78
-    "07152165000128",   # EVEREST (incorporado ao Lagunna_78)
-    "01608399000150",   # CSHG Top Acoes (fundo aberto — posicao fixa)
-    "18307582000119",   # HFOF11 — Hedge Top FOFII 3 (FII, cotacao da B3)
-]
+from config_anos import CONFIG
+ANO = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("ANO_DASHBOARD", "2026"))
+if ANO not in CONFIG:
+    print(f"ERRO: ano {ANO} sem bloco em config_anos.py"); sys.exit(1)
+CFG = CONFIG[ANO]
+DT_BASE  = f"{ANO-1}-12-31"          # rentabilidade parte do fechamento do ano anterior
+MES_BASE = f"{ANO-1}12"              # informe da CVM de onde sai a cota base
+_DT_BASE_BR = f"31/12/{ANO-1}"
 
-# ── FUNDOS ABERTOS: posicao propria em cotas ──────────────────────────────────
-# Nesses fundos ha outros cotistas: o PL e o CAPTC/RESG_DIA da CVM sao do fundo
-# inteiro, nao seus. Por isso o patrimonio e  cotas x VL_QUOTA da CVM / ESCALA,
-# e so contam como aporte/resgate os movimentos listados aqui.
-#   "cotas"     -> quantidade em 31/12/2025 (cotas cheias, como no extrato — o script divide pela ESCALA)
-#   "cota_base" -> valor da cota em 31/12/2025 (usado se a CVM de dez/25 falhar)
-#   "movs"      -> [("aaaa-mm-dd", +cotas aplicadas / -cotas resgatadas), ...]
-POSICOES_FIXAS = {
-    "01608399000150": {"cotas": 21851.93593, "cota_base": 69.4944466, "movs": []},
-    # HFOF11: 441.115 cotas a R$ 6,63 em 31/12/2025 (~R$ 2.924,83 mil)
-    "18307582000119": {"cotas": 441115, "cota_base": 6.63, "movs": [],
-                       "conferir": {"2026-11-25": 5.38}},   # fechamentos conhecidos
-}
+CSV_PATH = os.path.join(_BASE, "output", f"cotas_fundos_{ANO}_consolidado.csv")
+
+# Fundos da carteira e posicoes em fundos abertos: ver config_anos.py
+FUNDOS = CFG["FUNDOS"]
+POSICOES_FIXAS = CFG["POSICOES_FIXAS"]
 
 # ── FIIs: cotacao de fechamento da B3 + rendimentos ───────────────────────────
 # Nao existem no informe diario da CVM. coletar_cotas.py salva fechamento
 # (COTAHIST da B3) e rendimentos (site da B3, por data-com) em docs/b3_cotacoes.csv.
 # O rendimento entra no primeiro pregao DEPOIS da data-com (data-ex). A "cota" do dashboard e
-# RETORNO TOTAL: fechamento + rendimentos por cota acumulados desde 31/12/2025.
+# RETORNO TOTAL: fechamento + rendimentos por cota acumulados desde 31/12 do ano anterior.
 # Assim o patrimonio (cotas x cota) inclui os rendimentos ja recebidos e a
 # rentabilidade e comparavel aos fundos (que reinvestem internamente).
 FUNDOS_B3 = {
@@ -73,10 +62,7 @@ ESCALA = 1000.0
 # Movimentacoes que NAO sao entrada/saida de dinheiro seu, e sim transferencia
 # entre fundos da propria carteira (ex.: incorporacao). Continuam neutralizadas
 # no calculo de rentabilidade, mas nao entram no total de "Resgates".
-FLUXOS_INTERNOS = [
-    {"cnpj": "07152165000128", "de": "2026-03-16", "ate": "2026-03-20"},  # EVEREST -> Lagunna
-    {"cnpj": "63662461000140", "de": "2026-03-16", "ate": "2026-03-20"},  # Lagunna <- EVEREST
-]
+FLUXOS_INTERNOS = CFG["FLUXOS_INTERNOS"]
 
 def eh_fluxo_interno(cnpj_raw, dt):
     for r in FLUXOS_INTERNOS:
@@ -124,55 +110,23 @@ NOMES_FUNDOS = {
     "18307582000119": "HFOF11",
 }
 
-VALOR_RF_CDI = 17362.85  # saldo da RF (100% CDI) em 31/12/2025, ja dividido pela ESCALA
-
-# Saques da RF CDI ao longo do ano — valores CHEIOS em R$ (o script divide pela
-# ESCALA). Saque em dia sem CDI (fim de semana/feriado) entra no proximo dia util.
-# O saque sai no inicio do dia, entao nao rende o CDI daquele dia. Saque com data
-# depois do ultimo dia com dados fica pendente e entra sozinho quando a data chegar.
-RF_SAQUES = [
-    ("2026-01-04",   200000.00),
-    ("2026-01-09",   200000.00),
-    ("2026-03-06",   200000.00),
-    ("2026-03-09",   100000.00),
-    ("2026-05-09",    40800.00),
-    ("2026-05-12",    36000.00),
-    ("2026-05-27",  1882940.13),
-    ("2026-05-27",  1813029.32),
-    ("2026-05-29",   200000.00),
-    ("2026-06-03",    77710.00),
-    ("2026-07-06",   124200.00),
-    ("2026-07-06",    75800.00),
-    ("2026-07-07",   200000.00),
-    ("2026-07-08",   107000.00),
-    ("2026-09-15",    32000.00),
-    ("2026-09-17",      960.00),
-    ("2026-09-25",    20000.00),
-    ("2026-09-29",   330000.00),
-    ("2026-09-30",    54000.00),
-    ("2026-10-02",     8000.00),
-    ("2026-10-05",   200000.00),
-    ("2026-10-23",      600.00),
-    ("2026-10-23",    13720.00),
-    ("2026-10-27",     2160.00),
-    ("2026-10-27",      320.00),
-    ("2026-11-26",    54000.00),
-]
-
-# Aportes na RF CDI (dinheiro novo que entrou) — valores CHEIOS em R$.
-# Mesmas regras dos saques: dia sem CDI vai pro proximo dia util; entra no
-# inicio do dia e ja rende o CDI daquele dia. Neutralizado na rentabilidade.
-RF_APORTES = [
-]
-
-# Creditos que ja existiam em 31/12/2025 (rendendo CDI), mas so foram
-# conhecidos/creditados na data indicada — valores CHEIOS em R$ na data do
-# credito. NAO sao aporte: o valor e descontado pelo CDI acumulado de
-# 31/12/2025 ate o dia util anterior ao credito e somado ao saldo inicial da RF;
-# dai em diante rende o CDI o ano todo junto com o resto da RF.
-RF_CREDITOS_PREEXISTENTES = [
-    ("2026-07-08",  4582353.00, "Deposito judicial levantado"),
-]
+# RF CDI (saldo inicial, saques, aportes, creditos preexistentes): ver config_anos.py
+VALOR_RF_CDI = CFG["VALOR_RF_CDI"]
+if VALOR_RF_CDI is None:
+    # Herda o saldo final calculado no dashboard do ano anterior
+    _fech = os.path.join(_BASE, "docs", str(ANO-1), "fechamento.json")
+    try:
+        with open(_fech, encoding="utf-8") as _f:
+            _fj = json.load(_f)
+        VALOR_RF_CDI = float(_fj["rf_fim"])
+        print(f"  RF CDI inicial herdado de {_fech}: R$ {VALOR_RF_CDI:,.2f} (saldo em {_fj.get('rf_dt_fim')})")
+    except Exception as e:
+        print(f"ERRO: VALOR_RF_CDI de {ANO} esta vazio e nao deu para ler {_fech} ({e}).")
+        print("       Gere o dashboard de", ANO-1, "antes, ou informe o saldo em config_anos.py.")
+        sys.exit(1)
+RF_SAQUES = CFG["RF_SAQUES"]
+RF_APORTES = CFG["RF_APORTES"]
+RF_CREDITOS_PREEXISTENTES = CFG["RF_CREDITOS_PREEXISTENTES"]
 
 # ── CDI diario real (BCB/SGS, serie 12) ───────────────────────────────────────
 # coletar_cotas.py baixa esse cache; se ele existir, usamos a taxa REAL
@@ -180,7 +134,7 @@ RF_CREDITOS_PREEXISTENTES = [
 # abaixo. Se o cache nao existir ou faltar alguma data (fim de semana, feriado,
 # API do BCB fora do ar no dia da coleta), cai automaticamente pro fallback —
 # o dashboard nunca quebra por causa disso.
-CDI_BCB_PATH = os.path.join(_BASE, "output", "cdi_bcb_2026.csv")
+CDI_BCB_PATH = os.path.join(_BASE, "output", f"cdi_bcb_{ANO}.csv")
 CDI_BCB = {}
 if os.path.exists(CDI_BCB_PATH):
     try:
@@ -198,10 +152,7 @@ else:
 
 # Taxa diária CDI por período (fórmula: (1 + taxa_anual)^(1/252) - 1)
 # FALLBACK: só é usada para datas que não vieram no cache do BCB acima.
-CDI_PERIODOS = [
-    {"de": "2026-01-01", "ate": "2026-03-18", "anual": 14.90},
-    {"de": "2026-03-19", "ate": "2099-12-31", "anual": 14.65},
-]
+CDI_PERIODOS = CFG["CDI_PERIODOS"]
 
 def taxa_diaria_cdi(dt):
     if dt in CDI_BCB:
@@ -226,7 +177,7 @@ def fmt_cnpj(s):
 # LEITURA
 # ──────────────────────────────────────────────────────────────────────────────
 
-print("\n=== Gerador de Dashboard CVM 2026 ===\n")
+print(f"\n=== Gerador de Dashboard CVM {ANO} ===\n")
 
 if not os.path.exists(CSV_PATH):
     print(f"ERRO: {CSV_PATH} nao encontrado.")
@@ -238,16 +189,16 @@ print(f"Lendo: {CSV_PATH}")
 df = pd.read_csv(CSV_PATH, sep=";", encoding="utf-8-sig", dtype=str)
 print(f"  {len(df):,} registros | colunas: {list(df.columns)}\n")
 
-# ── COTA BASE: último dia útil de dez/2025 ───────────────────────────────────
+# ── COTA BASE: último dia útil de dezembro do ano anterior ───────────────────────────────────
 def baixar_cota_base(cnpjs_raw):
-    url = "https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/inf_diario_fi_202512.zip"
-    print("  Baixando cota base (dez/2025) da CVM...")
+    url = f"https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/inf_diario_fi_{MES_BASE}.zip"
+    print(f"  Baixando cota base ({MES_BASE}) da CVM...")
     try:
         import requests as req, zipfile, io, csv
         r = req.get(url, timeout=120)
         print(f"  HTTP {r.status_code} — {len(r.content)//1024} KB")
         if r.status_code != 200:
-            print(f"  AVISO: nao foi possivel baixar dez/2025. Usando primeira cota de 2026.")
+            print(f"  AVISO: nao foi possivel baixar {MES_BASE}. Usando primeira cota de {ANO}.")
             return {}
         with zipfile.ZipFile(io.BytesIO(r.content)) as z:
             csvname = next(n for n in z.namelist() if n.endswith(".csv"))
@@ -261,7 +212,7 @@ def baixar_cota_base(cnpjs_raw):
         print(f"  Exemplos de CNPJ no arquivo: {[norm(r.get(col_cnpj,'')) for r in all_rows[:5]]}")
         print(f"  CNPJs buscados: {list(cnpjs_raw)}")
         rows = [r for r in all_rows if norm(r.get(col_cnpj,"")) in cnpjs_raw]
-        print(f"  {len(rows)} registros dos fundos em dez/2025")
+        print(f"  {len(rows)} registros dos fundos em {MES_BASE}")
         ultima = {}
         for row in rows:
             c  = norm(row.get(col_cnpj,""))
@@ -277,7 +228,7 @@ def baixar_cota_base(cnpjs_raw):
         print()
         return ultima
     except Exception as e:
-        print(f"  AVISO: {e}\n  Usando primeira cota de 2026 como base.\n")
+        print(f"  AVISO: {e}\n  Usando primeira cota de {ANO} como base.\n")
         return {}
 
 cota_base_dez25 = baixar_cota_base(set(FUNDOS))
@@ -341,9 +292,9 @@ def carregar_b3():
         c = cache[cache["TICKER"] == tk].sort_values("DATA")
         fech = {r["DATA"]: float(r["FECHAMENTO"]) for _, r in c.iterrows() if str(r["FECHAMENTO"]) not in ("", "nan")}
         divs = {r["DATA"]: float(r["DIVIDENDO"] or 0) for _, r in c.iterrows() if float(r["DIVIDENDO"] or 0) > 0}   # chave = data-com
-        base_dts = [d for d in fech if d <= "2025-12-31"]
+        base_dts = [d for d in fech if d <= DT_BASE]
         if not base_dts:
-            print(f"  AVISO: {tk} sem fechamento de 2025 no cache — fica de fora"); continue
+            print(f"  AVISO: {tk} sem fechamento de {ANO-1} no cache — fica de fora"); continue
         cota_b = fech[max(base_dts)]
         cota_base_dez25[cnpj_raw] = {"dt": max(base_dts), "cota": cota_b, "pl": 0.0}
         print(f"  {tk}: base {max(base_dts)} fechamento R$ {cota_b:.4f}")
@@ -361,7 +312,7 @@ def carregar_b3():
                   + ("[OK]" if _ok else "[ATENCAO: diferenca acima de 1%]"))
         div_ac = 0.0; ult = None; n_ff = 0
         # pregoes da B3 + datas da CVM (ff do ultimo fechamento se faltar pregao)
-        for d in sorted(set(d for d in fech if "2025-12-31" < d <= dt_max) | set(dts_cvm)):
+        for d in sorted(set(d for d in fech if DT_BASE < d <= dt_max) | set(dts_cvm)):
             if d in fech:
                 ult_f = fech[d]
             elif ult is None:
@@ -422,17 +373,17 @@ for cnpj_raw in FUNDOS:
             print(f"  ATENCAO: {nome} tem mais de uma linha por data na CVM (subclasses?) — usando a primeira")
     if cnpj_raw in cota_base_dez25 and cota_base_dez25[cnpj_raw]["cota"] > 0:
         cota_ini = cota_base_dez25[cnpj_raw]["cota"]
-        print(f"  Base: cota de dez/2025 = {cota_ini:.8f}")
+        print(f"  Base: cota de {MES_BASE} = {cota_ini:.8f}")
         if fixo:
             _cb = POSICOES_FIXAS[cnpj_raw].get("cota_base")
             if _cb and abs(cota_ini / _cb - 1) > 0.001:
-                print(f"  ATENCAO: cota da CVM em dez/25 ({cota_ini:.7f}) difere da informada ({_cb:.7f})")
+                print(f"  ATENCAO: cota da CVM em {MES_BASE} ({cota_ini:.7f}) difere da informada ({_cb:.7f})")
     elif fixo and POSICOES_FIXAS[cnpj_raw].get("cota_base"):
         cota_ini = POSICOES_FIXAS[cnpj_raw]["cota_base"]
-        print(f"  Base: cota informada em 31/12/2025 = {cota_ini:.8f}")
+        print(f"  Base: cota informada em {_DT_BASE_BR} = {cota_ini:.8f}")
     else:
         cota_ini = cota_map[dt_ini]
-        print(f"  Base: primeira cota de 2026 = {cota_ini:.8f}")
+        print(f"  Base: primeira cota de {ANO} = {cota_ini:.8f}")
 
     def patrim_em(dt):
         """Patrimonio na escala do dashboard: PL publicado pela CVM / ESCALA.
@@ -455,7 +406,7 @@ for cnpj_raw in FUNDOS:
         qt_dez = round(pat0 / cota_ini, 6) if cota_ini else 0.0
     if pat0 > 0:
         hist.append({
-            "dt": "2025-12-31",
+            "dt": DT_BASE,
             "cota": round(cota_ini, 8),
             "cotas_qt": qt_dez,
             "patrimonio": pat0,
@@ -607,9 +558,7 @@ if not fundos:
 # O fundo incorporado precisa sair da consolidacao exatamente no dia em que o
 # fundo destino absorve o patrimonio dele. Se sair um dia depois, o dinheiro e
 # contado duas vezes e o grafico do grupo dispara. "data": None = auto-detecta.
-INCORPORACOES = [
-    {"origem": "07152165000128", "destino": "63662461000140", "data": None},
-]
+INCORPORACOES = CFG["INCORPORACOES"]
 
 ATIVO_ATE = {}   # cnpj -> ultima data em que o fundo entra na consolidacao
 
@@ -669,7 +618,7 @@ def ativo_em(cnpj_raw, dt):
     return limite is None or dt <= limite
 
 # ── RF CDI ────────────────────────────────────────────────────────────────────
-dt_base = "2025-12-31"
+dt_base = DT_BASE
 
 # Cota sintetica (comeca em 1.0 e acompanha o indice acumulado do CDI) — usada
 # so para o card individual da RF ter os mesmos campos (Cota inicial/atual,
@@ -677,7 +626,7 @@ dt_base = "2025-12-31"
 # que continuam alimentando o total da carteira exatamente como antes.
 RF_COTA_INI = 1.0
 
-# Creditos preexistentes -> valor em 31/12/2025 = valor no credito / CDI acumulado
+# Creditos preexistentes -> valor em 31/12 do ano anterior = valor no credito / CDI acumulado
 # ate o dia util anterior (o credito entra no inicio do dia, entao o valor
 # informado ja inclui o CDI ate a vespera). Somado ao saldo inicial da RF.
 VALOR_RF_CDI_INFORMADO = VALOR_RF_CDI
@@ -694,7 +643,7 @@ for _cr in RF_CREDITOS_PREEXISTENTES:
     _v0 = _v / _fat
     VALOR_RF_CDI += _v0
     print(f"  RF CDI: credito preexistente {_d} R$ {_v:,.2f} / CDI acum. {(_fat-1)*100:.4f}% "
-          f"(31/12/2025 a {_ant[-1] if _ant else dt_base}) = R$ {_v0:,.2f} em 31/12/2025"
+          f"({_DT_BASE_BR} a {_ant[-1] if _ant else dt_base}) = R$ {_v0:,.2f} em {_DT_BASE_BR}"
           + (f"  [{_cr[2]}]" if len(_cr) > 2 and _cr[2] else ""))
 if RF_CREDITOS_PREEXISTENTES:
     print(f"  RF CDI: saldo inicial R$ {VALOR_RF_CDI_INFORMADO:,.2f} + creditos = R$ {VALOR_RF_CDI:,.2f}")
@@ -878,7 +827,7 @@ if f_lagunna and f_everest:
 # ── CARTEIRA CONSOLIDADA ──────────────────────────────────────────────────────
 cart_hist = []
 pat_ini_cart = sum(f["patrim_ini"] for f in fundos) + VALOR_RF_CDI
-cart_hist.append({"dt": "2025-12-31", "patrimonio": round(pat_ini_cart, 2),
+cart_hist.append({"dt": DT_BASE, "patrimonio": round(pat_ini_cart, 2),
                   "rent_acum": 0.0, "var_diaria": 0.0,
                   "capt": 0.0, "resg": 0.0, "cc": 0.0,
                   "resg_acum": 0.0, "capt_acum": 0.0, "cc_acum": 0.0})
@@ -1037,11 +986,15 @@ def consolidar_grupo(nome, cor, cnpjs):
         "virtual": True,
     }
 
-grupo_l = consolidar_grupo("Lagunna + EVEREST", "#00E5B0", ["63662461000140","07152165000128"])
-grupo_n = consolidar_grupo("Neblina + Neblina Equity", "#FFD700", ["63110432000175","63105699000174"])
-grupos  = [g for g in [grupo_l, grupo_n] if g]
-print(f"  Grupo Lagunna+EVEREST:   R$ {grupo_l['patrim_ini']:,.2f} -> R$ {grupo_l['patrim_fim']:,.2f}  |  {grupo_l['rent']:+.4f}%" if grupo_l else "  Grupo L: sem dados")
-print(f"  Grupo Neblina+NebEq:     R$ {grupo_n['patrim_ini']:,.2f} -> R$ {grupo_n['patrim_fim']:,.2f}  |  {grupo_n['rent']:+.4f}%\n" if grupo_n else "  Grupo N: sem dados\n")
+grupos = []
+for _nome_g, _cor_g, _cnpjs_g in CFG["GRUPOS"]:
+    _g = consolidar_grupo(_nome_g, _cor_g, _cnpjs_g)
+    if _g:
+        grupos.append(_g)
+        print(f"  Grupo {_nome_g:26s} R$ {_g['patrim_ini']:,.2f} -> R$ {_g['patrim_fim']:,.2f}  |  {_g['rent']:+.4f}%")
+    else:
+        print(f"  Grupo {_nome_g}: sem dados")
+print()
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GERA HTML
@@ -1117,7 +1070,7 @@ HTML = """<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Dashboard CVM 2026</title>
+<title>Dashboard CVM """ + str(ANO) + """</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
@@ -1174,6 +1127,11 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
 .av-previa-lbl{font-size:9px;color:#9a8a6a;text-transform:uppercase;letter-spacing:.08em;font-family:'IBM Plex Mono',monospace}
 .av-previa-vals{display:flex;flex-wrap:wrap;gap:16px;margin-top:5px;font-family:'IBM Plex Mono',monospace;font-size:14px;font-weight:600}
 .av-previa-nota{font-size:10px;color:#8c7c5e;margin-top:6px;line-height:1.6}
+.anos{display:flex;gap:6px}
+.anos a{font-family:'IBM Plex Mono',monospace;font-size:12px;font-weight:700;padding:6px 14px;border-radius:6px;border:1px solid #1a2035;color:#8892a8;text-decoration:none;transition:all .15s}
+.anos a:hover{border-color:#378ADD;color:#dde2f0}
+.anos a.atual{background:#1a2840;color:#378ADD;border-color:#378ADD}
+.arquivo{font-size:10px;color:#E0A040;font-family:'IBM Plex Mono',monospace;margin-top:3px}
 @media(max-width:600px){main{padding:14px}header{padding:12px 14px}.pie-wrap{grid-template-columns:1fr}}
 .cal-sel{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
 .cal-sel .tab{font-size:10px;padding:4px 10px}
@@ -1195,9 +1153,11 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
 <body>
 <header>
   <div>
-    <div class="logo">&#128202; Dashboard CVM &middot; Rentabilidade 2026</div>
+    <div class="logo">&#128202; Dashboard CVM &middot; Rentabilidade """ + str(ANO) + """</div>
     <div class="sub" id="headerSub"></div>
+    <div class="arquivo" id="anoArquivo" style="display:none"></div>
   </div>
+  <nav class="anos" id="anosNav" aria-label="Ano do dashboard"></nav>
   <div class="gerado">Gerado em """ + gerado_em + """ &nbsp;·&nbsp; Última publicação CVM: """ + ultima_dt + """</div>
 </header>
 <main>
@@ -1205,7 +1165,7 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
   <div class="slbl">Resumo da carteira</div>
   <div class="cards" id="summaryCards"></div>
 
-  <div class="slbl">Evolucao 2026</div>
+  <div class="slbl">Evolucao """ + str(ANO) + """</div>
   <div class="cbox">
     <div class="tab-row">
       <button class="tab active" onclick="setTab('acum')">Rent. acumulada %</button>
@@ -1215,7 +1175,7 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
     <div class="legend" id="legend"></div>
     <div id="calDiario" style="display:none"></div>
     <div id="mainWrap" style="position:relative;width:100%;height:400px">
-      <canvas id="mainChart" role="img" aria-label="Grafico de evolucao dos fundos em 2026"></canvas>
+      <canvas id="mainChart" role="img" aria-label="Grafico de evolucao dos fundos em """ + str(ANO) + """"></canvas>
     </div>
   </div>
 
@@ -1261,6 +1221,25 @@ const RF     = """ + rf_json     + """;
 const CART   = """ + cart_json   + """;
 const MOVS   = """ + movs_json   + """;
 const TOTAIS = """ + totais_json + """;
+const ANO_PAGINA = """ + str(ANO) + """;
+// Abas de ano: a lista vem de anos.json na raiz do site, assim uma pagina de um
+// ano encerrado (congelada) continua mostrando os anos que vierem depois.
+(function(){
+  const raiz = location.pathname.replace(/(controle\\/|\\d{4}\\/)?(index\\.html)?$/, '');
+  fetch(raiz + 'anos.json', {cache: 'no-store'}).then(r => r.ok ? r.json() : null).then(cfg => {
+    if (!cfg || !cfg.anos || cfg.anos.length < 2) return;
+    const nav = document.getElementById('anosNav');
+    nav.innerHTML = cfg.anos.map(a => {
+      const href = a === cfg.principal ? raiz : raiz + a + '/';
+      return '<a href="' + href + '"' + (a === ANO_PAGINA ? ' class="atual" aria-current="page"' : '') + '>' + a + '</a>';
+    }).join('');
+    if (ANO_PAGINA !== cfg.principal) {
+      const el = document.getElementById('anoArquivo');
+      el.textContent = 'Arquivo de ' + ANO_PAGINA + ' — posicao final do ano';
+      el.style.display = '';
+    }
+  }).catch(() => {});
+})();
 
 const fmtBRL  = v => 'R$\u00a0' + Number(v).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
 const fmtPct  = v => (v>=0?'+':'')+Number(v).toFixed(4)+'%';
@@ -1887,6 +1866,14 @@ function setDTab(tab){
 saida = os.path.join(os.getcwd(), "output", "index.html")
 with open(saida, "w", encoding="utf-8") as out:
     out.write(HTML)
+
+# Fechamento do ano: o dashboard do ano seguinte parte daqui (saldo da RF CDI)
+_fech_saida = os.path.join(os.getcwd(), "output", f"fechamento_{ANO}.json")
+with open(_fech_saida, "w", encoding="utf-8") as out:
+    json.dump({"ano": ANO, "dt_fim": ultima_dt,
+               "rf_fim": rf_fim, "rf_dt_fim": rf_hist[-1]["dt"] if rf_hist else dt_base},
+              out, ensure_ascii=False, indent=1)
+print(f"Fechamento salvo: {_fech_saida}")
 
 print(f"\nDashboard gerado: {saida}")
 print("Abrindo no browser...\n")
