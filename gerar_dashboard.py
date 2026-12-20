@@ -1127,6 +1127,12 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
 .av-previa-lbl{font-size:9px;color:#9a8a6a;text-transform:uppercase;letter-spacing:.08em;font-family:'IBM Plex Mono',monospace}
 .av-previa-vals{display:flex;flex-wrap:wrap;gap:16px;margin-top:5px;font-family:'IBM Plex Mono',monospace;font-size:14px;font-weight:600}
 .av-previa-nota{font-size:10px;color:#8c7c5e;margin-top:6px;line-height:1.6}
+.tab-info{font-size:10px;color:#8892a8;font-family:'IBM Plex Mono',monospace;margin:-4px 0 12px;line-height:1.6}
+.dd-tab{width:100%;border-collapse:collapse;margin-top:14px;font-family:'IBM Plex Mono',monospace;font-size:11px}
+.dd-tab th{font-size:9px;color:#8892a8;text-transform:uppercase;letter-spacing:.08em;font-weight:600;text-align:right;padding:6px 8px;border-bottom:1px solid #1a2035}
+.dd-tab td{text-align:right;padding:7px 8px;border-bottom:1px solid #141b2e}
+.dd-tab th:first-child,.dd-tab td:first-child{text-align:left}
+.dd-wrap{overflow-x:auto}
 .anos{display:flex;gap:6px}
 .anos a{font-family:'IBM Plex Mono',monospace;font-size:12px;font-weight:700;padding:6px 14px;border-radius:6px;border:1px solid #1a2035;color:#8892a8;text-decoration:none;transition:all .15s}
 .anos a:hover{border-color:#378ADD;color:#dde2f0}
@@ -1171,12 +1177,16 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
       <button class="tab active" onclick="setTab('acum')">Rent. acumulada %</button>
       <button class="tab"        onclick="setTab('patrim')">Patrimonio R$</button>
       <button class="tab"        onclick="setTab('diario')">Variacao diaria %</button>
+      <button class="tab"        onclick="setTab('vol')">Volatilidade %</button>
+      <button class="tab"        onclick="setTab('dd')">Maiores quedas %</button>
     </div>
+    <div class="tab-info" id="tabInfo" style="display:none"></div>
     <div class="legend" id="legend"></div>
     <div id="calDiario" style="display:none"></div>
     <div id="mainWrap" style="position:relative;width:100%;height:400px">
       <canvas id="mainChart" role="img" aria-label="Grafico de evolucao dos fundos em """ + str(ANO) + """"></canvas>
     </div>
+    <div id="ddLista" style="display:none"></div>
   </div>
 
   <div class="slbl">Fundos individuais &mdash; clique para detalhar</div>
@@ -1309,9 +1319,81 @@ const CARTV = CART.filter(h=>h.dt<=ULTIMA_DT);
 const MK_R = CARTV.map(h=>(h.resg>0||h.capt>0||h.cc>0)?2.5:0);
 const MK_C = CARTV.map(h=>h.resg>0?'#D85A30':(h.capt>0?'#1D9E75':(h.cc>0?'#7F77DD':'rgba(0,0,0,0)')));
 
+// ── VOLATILIDADE E QUEDAS ─────────────────────────────────────────────────────
+// Volatilidade: desvio-padrao das variacoes diarias numa janela movel de
+// JANELA_VOL dias uteis, anualizado (x raiz de 252). As variacoes ja vem
+// neutralizadas de aportes/resgates/come-cotas, entao so mede o mercado.
+// Queda (drawdown): quanto a rentabilidade acumulada esta abaixo do maior
+// valor ja atingido no ano. 0% = no pico.
+const JANELA_VOL = 21;
+function volMovel(hist){
+  const r = hist.map(h=>h.var_diaria/100);
+  return hist.map((h,i)=>{
+    if(i<JANELA_VOL) return null;              // indice 0 e a base (31/12), sem variacao
+    const w = r.slice(i-JANELA_VOL+1, i+1);
+    const m = w.reduce((a,b)=>a+b,0)/w.length;
+    const v = w.reduce((a,b)=>a+(b-m)*(b-m),0)/(w.length-1);
+    return Math.sqrt(v*252)*100;
+  });
+}
+function drawdown(hist){
+  let pico = -Infinity;
+  return hist.map(h=>{ const x=1+h.rent_acum/100; pico=Math.max(pico,x); return (x/pico-1)*100; });
+}
+function episodiosQueda(hist){
+  const eps=[]; let iP=0, pico=1+hist[0].rent_acum/100, iF=-1, fundo=0;
+  for(let i=1;i<hist.length;i++){
+    const x=1+hist[i].rent_acum/100;
+    if(x>=pico){
+      if(fundo<0) eps.push({iP,iF,iR:i,queda:fundo});
+      pico=x; iP=i; iF=-1; fundo=0;
+    } else {
+      const d=(x/pico-1)*100;
+      if(d<fundo){ fundo=d; iF=i; }
+    }
+  }
+  if(fundo<0) eps.push({iP,iF,iR:null,queda:fundo});
+  return eps.sort((a,b)=>a.queda-b.queda).slice(0,5).map(e=>({
+    pico:hist[e.iP].dt, fundo:hist[e.iF].dt, rec:e.iR===null?null:hist[e.iR].dt,
+    queda:e.queda, diasQueda:e.iF-e.iP, diasRec:e.iR===null?null:e.iR-e.iF,
+  }));
+}
+const fmtDtBR = d=>d.split('-').reverse().join('/');
+const SERIES_RISCO = [
+  {nome:'Carteira Total', color:TOTAIS.cart_color, hist:CARTV},
+  ...GRUPOS.map(g=>({nome:g.nome_curto, color:g.color, hist:g.historico.filter(h=>h.dt<=ULTIMA_DT)})),
+];
+let ddSel = 0;
+function renderDDLista(){
+  const s = SERIES_RISCO[ddSel];
+  const eps = episodiosQueda(s.hist);
+  let html = '<div class="cal-sel" style="margin-top:16px">' + SERIES_RISCO.map((x,i)=>
+    `<button class="tab${i===ddSel?' active':''}" onclick="ddSel=${i};renderDDLista()">`+
+    `<span class="legend-sq" style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${x.color}"></span>${x.nome}</button>`).join('') + '</div>';
+  if(!eps.length){
+    html += '<div class="tab-info" style="margin-top:8px">Nenhuma queda no periodo: a serie so subiu.</div>';
+  } else {
+    html += '<div class="dd-wrap"><table class="dd-tab"><thead><tr><th>#</th><th>Queda</th><th>Pico</th><th>Fundo</th><th>Dias caindo</th><th>Recuperou em</th><th>Dias p/ recuperar</th></tr></thead><tbody>'+
+      eps.map((e,i)=>`<tr><td>${i+1}</td><td class="neg">${fmtNum(e.queda,2)}%</td><td>${fmtDtBR(e.pico)}</td><td>${fmtDtBR(e.fundo)}</td>`+
+        `<td>${e.diasQueda}</td><td>${e.rec?fmtDtBR(e.rec):'<span style="color:#E0A040">ainda abaixo do pico</span>'}</td><td>${e.diasRec===null?'—':e.diasRec}</td></tr>`).join('')+
+      '</tbody></table></div><div class="tab-info" style="margin-top:8px">Dias uteis. Queda medida do pico ao fundo na rentabilidade acumulada do ano.</div>';
+  }
+  document.getElementById('ddLista').innerHTML = html;
+}
+
 function getDS(tab){
   const key = tab==='acum'?'rent_acum':tab==='patrim'?'patrimonio':'var_diaria';
   const marca = {pointRadius:MK_R,pointHoverRadius:MK_R.map(r=>r?5:0),pointBackgroundColor:MK_C,pointBorderColor:MK_C};
+  if(tab==='vol' || tab==='dd'){
+    const f = tab==='vol' ? volMovel : drawdown;
+    const RFV = RF.filter(h=>h.dt<=ULTIMA_DT);
+    return [
+      {label:'RF CDI',data:f(RFV),borderColor:TOTAIS.cdi_color,backgroundColor:'transparent',borderWidth:2,pointRadius:0,borderDash:[6,3],tension:0.1},
+      Object.assign({label:'Carteira Total',data:f(CARTV),borderColor:TOTAIS.cart_color,
+        backgroundColor:tab==='dd'?TOTAIS.cart_color+'22':'transparent',fill:tab==='dd'?'origin':false,borderWidth:3,tension:0.1},marca),
+      ...GRUPOS.map(g=>({label:g.nome_curto,data:f(g.historico.filter(h=>h.dt<=ULTIMA_DT)),borderColor:g.color,backgroundColor:'transparent',borderWidth:2,pointRadius:0,borderDash:[3,3],tension:0.1})),
+    ];
+  }
   if(tab==='patrim'){
     return [
       Object.assign({label:'Carteira Total',data:CARTV.map(h=>h[key]),borderColor:TOTAIS.cart_color,backgroundColor:TOTAIS.cart_color+'18',fill:true,borderWidth:3,tension:0.1},marca),
@@ -1326,6 +1408,7 @@ function getDS(tab){
 
 function fmtY(tab,v){
   if(tab==='patrim') return 'R$'+Number(v/1000).toFixed(0)+'k';
+  if(v===null||v===undefined) return '—';
   return Number(v).toFixed(tab==='diario'?4:2)+'%';
 }
 
@@ -1423,16 +1506,26 @@ function renderCal(){
   box.innerHTML = html;
 }
 
+const TAB_INFO = {
+  vol: 'Volatilidade anualizada das variacoes diarias numa janela movel de '+JANELA_VOL+' dias uteis. '+
+       'Aparece a partir do '+(JANELA_VOL+1)+'o dia util do ano. Quanto mais alta, mais o valor oscila.',
+  dd:  'Distancia do maior valor ja atingido no ano (0% = no pico). Abaixo do grafico, as 5 maiores quedas e quanto tempo levou para recuperar.',
+};
 function setTab(tab){
   curTab=tab;
+  const TABS=['acum','patrim','diario','vol','dd'];
   document.querySelectorAll('.cbox .tab-row .tab').forEach((b,i)=>{
-    if(i<3) b.classList.toggle('active',['acum','patrim','diario'][i]===tab);
+    if(i<TABS.length) b.classList.toggle('active',TABS[i]===tab);
   });
   const cal = tab==='diario';
   document.getElementById('calDiario').style.display = cal?'block':'none';
   document.getElementById('mainWrap').style.display  = cal?'none':'block';
   document.getElementById('legend').style.display    = cal?'none':'flex';
+  const info = document.getElementById('tabInfo');
+  info.textContent = TAB_INFO[tab]||''; info.style.display = TAB_INFO[tab]?'block':'none';
+  document.getElementById('ddLista').style.display = tab==='dd'?'block':'none';
   if(cal){ renderCal(); return; }
+  if(tab==='dd') renderDDLista();
   renderMain(tab);
 }
 renderMain('acum');
