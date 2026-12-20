@@ -1,6 +1,8 @@
 """
-Coletor de Cotas CVM 2026 - PythonAnywhere
-Baixa os informes diarios da CVM e salva o CSV consolidado.
+Coletor de Cotas CVM (um ano por execucao)
+Uso: python coletar_cotas.py [ANO]     (padrao: 2026)
+Baixa os informes diarios da CVM do ano e salva o CSV consolidado.
+Saida: 0 = ok | 1 = erro (dados incompletos) | 2 = ano ainda sem dados na CVM
 Tambem baixa o CDI diario real (serie 12 do SGS/Banco Central) e salva num
 CSV separado, pra gerar_dashboard.py usar a taxa publicada de verdade em vez
 de so a taxa anual fixa aproximada em CDI_PERIODOS.
@@ -11,6 +13,7 @@ import zipfile
 import io
 import os
 import csv
+import sys
 import time
 from datetime import datetime
 
@@ -24,9 +27,12 @@ CNPJS_FUNDOS = [
     "01608399000150",   # CSHG Top Acoes (fundo aberto)
 ]
 
-# Gera meses de 2026 até o mês atual
+ANO = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("ANO_DASHBOARD", "2026"))
+
+# Meses do ano ate o mes atual (ano encerrado: os 12 meses)
 hoje = datetime.today()
-MESES = [f"2026{m:02d}" for m in range(1, hoje.month + 1)] if hoje.year == 2026 else [f"2026{m:02d}" for m in range(1, 13)]
+_ult_mes = hoje.month if hoje.year == ANO else 12
+MESES = [f"{ANO}{m:02d}" for m in range(1, _ult_mes + 1)]
 
 PASTA_SAIDA = os.path.join(os.getcwd(), "output")
 BASE_URL = "https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/"
@@ -35,7 +41,7 @@ BASE_URL = "https://dados.cvm.gov.br/dados/FI/DOC/INF_DIARIO/DADOS/"
 # Serie 12 = "Taxa de juros - CDI", em % ao dia. Base publica e gratuita:
 # https://www3.bcb.gov.br/sgspub/localizarseries/localizarSeries.do
 CDI_SERIE_URL = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados"
-CDI_DT_INICIO = "01/01/2026"   # dd/mm/aaaa, formato exigido pela API do BCB
+CDI_DT_INICIO = f"01/01/{ANO}"   # dd/mm/aaaa, formato exigido pela API do BCB
 CDI_TENTATIVAS = 3
 CDI_BACKOFF = 5   # segundos: 5s, 10s, 15s
 
@@ -43,7 +49,7 @@ def baixar_cdi_bcb():
     """Baixa a serie diaria do CDI do SGS/BCB. Retorna lista de dicts
     {"DT_COMPTC": "AAAA-MM-DD", "TAXA_PCT": "0.055131"} ou [] se falhar
     (nesse caso gerar_dashboard.py cai de volta pra taxa anual fixa)."""
-    dt_fim = hoje.strftime("%d/%m/%Y")
+    dt_fim = hoje.strftime("%d/%m/%Y") if hoje.year == ANO else f"31/12/{ANO}"
     params = {"formato": "json", "dataInicial": CDI_DT_INICIO, "dataFinal": dt_fim}
     for tentativa in range(1, CDI_TENTATIVAS + 1):
         try:
@@ -186,7 +192,7 @@ def atualizar_b3():
 def salvar_cdi(linhas):
     if not linhas:
         return
-    saida = os.path.join(PASTA_SAIDA, "cdi_bcb_2026.csv")
+    saida = os.path.join(PASTA_SAIDA, f"cdi_bcb_{ANO}.csv")
     with open(saida, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["DT_COMPTC", "TAXA_PCT"], delimiter=";")
         w.writeheader()
@@ -245,7 +251,7 @@ def processar(csv_text, cnpjs):
     return resultado
 
 def main():
-    print("\n=== Coletor CVM 2026 (PythonAnywhere) ===\n")
+    print(f"\n=== Coletor CVM {ANO} ===\n")
     os.makedirs(PASTA_SAIDA, exist_ok=True)
 
     cnpjs = set(CNPJS_FUNDOS)
@@ -268,11 +274,11 @@ def main():
             return False
 
     if not todos:
-        print("Nenhum dado encontrado.")
-        return False
+        print(f"Nenhum dado de {ANO} na CVM ainda.")
+        return None
 
     # Salva CSV consolidado
-    saida = os.path.join(PASTA_SAIDA, "cotas_fundos_2026_consolidado.csv")
+    saida = os.path.join(PASTA_SAIDA, f"cotas_fundos_{ANO}_consolidado.csv")
     campos = list(todos[0].keys())
     with open(saida, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=campos, delimiter=";", extrasaction="ignore")
@@ -297,5 +303,5 @@ def main():
     return True
 
 if __name__ == "__main__":
-    import sys
-    sys.exit(0 if main() else 1)
+    _r = main()
+    sys.exit(0 if _r else (2 if _r is None else 1))
