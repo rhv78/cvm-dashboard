@@ -1210,11 +1210,6 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
     <div class="mgrid" id="detMeta"></div>
   </div>
 
-  <div id="movsSection" style="display:none">
-    <div class="slbl">Resgates e aportes &mdash; <span id="lblMovsTot" style="color:#dde2f0;font-weight:400"></span></div>
-    <div class="cbox"><div id="movsBox"></div></div>
-  </div>
-
   <div class="slbl">Composicao da carteira &mdash; <span id="lblDataComp" style="color:#dde2f0;font-weight:400"></span></div>
   <div class="cbox">
     <div class="pie-wrap">
@@ -1223,6 +1218,11 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
       </div>
       <div class="pie-info" id="pieInfo"></div>
     </div>
+  </div>
+
+  <div id="movsSection" style="display:none">
+    <div class="slbl">Resgates e aportes &mdash; <span id="lblMovsTot" style="color:#dde2f0;font-weight:400"></span></div>
+    <div class="cbox"><div id="movsBox"></div></div>
   </div>
 </main>
 
