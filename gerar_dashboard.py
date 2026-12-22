@@ -1177,12 +1177,14 @@ main{padding:22px 28px;max-width:1300px;margin:0 auto}
       <button class="tab active" onclick="setTab('acum')">Rent. acumulada %</button>
       <button class="tab"        onclick="setTab('patrim')">Patrimonio R$</button>
       <button class="tab"        onclick="setTab('diario')">Variacao diaria %</button>
+      <button class="tab"        onclick="setTab('mensal')">Barras mensais %</button>
       <button class="tab"        onclick="setTab('vol')">Volatilidade %</button>
       <button class="tab"        onclick="setTab('dd')">Maiores quedas %</button>
     </div>
     <div class="tab-info" id="tabInfo" style="display:none"></div>
     <div class="legend" id="legend"></div>
     <div id="calDiario" style="display:none"></div>
+    <div id="mesSel" style="display:none"></div>
     <div id="mainWrap" style="position:relative;width:100%;height:400px">
       <canvas id="mainChart" role="img" aria-label="Grafico de evolucao dos fundos em """ + str(ANO) + """"></canvas>
     </div>
@@ -1506,25 +1508,88 @@ function renderCal(){
   box.innerHTML = html;
 }
 
+// ── BARRAS MENSAIS ───────────────────────────────────────────────────────────
+// Rentabilidade de cada mes = variacoes diarias do mes compostas (mesma conta
+// do total ao lado do nome do mes no calendario). A serie escolhida aparece ao
+// lado do CDI do mesmo mes.
+let mesSerie = 0;
+function rentMensal(hist){
+  const f = {};
+  hist.slice(1).forEach(h=>{ const k=h.dt.slice(0,7); f[k]=(f[k]===undefined?1:f[k])*(1+h.var_diaria/100); });
+  Object.keys(f).forEach(k=>{ f[k]=(f[k]-1)*100; });
+  return f;
+}
+// Escreve o valor na ponta de cada barra da serie escolhida
+const rotuloBarras = {id:'rotuloBarras', afterDatasetsDraw(chart){
+  const c = chart.ctx, bars = chart.getDatasetMeta(0).data, vals = chart.data.datasets[0].data;
+  c.save();
+  c.font = "600 "+(chart.width<500?9:11)+"px 'IBM Plex Mono',monospace";
+  c.fillStyle = '#dde2f0'; c.textAlign = 'center';
+  bars.forEach((b,i)=>{
+    const v = vals[i]; if(v===null) return;
+    c.textBaseline = v>=0?'bottom':'top';
+    c.fillText(fmtNum(v,chart.width<500?1:2), b.x, b.y+(v>=0?-4:4));
+  });
+  c.restore();
+}};
+function renderMensal(){
+  const s = CAL_SERIES[mesSerie], ehCDI = s.nome==='RF CDI';
+  const sq = cor=>`<span class="legend-sq" style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${cor}"></span>`;
+  document.getElementById('mesSel').innerHTML = '<div class="cal-sel">' + CAL_SERIES.map((x,i)=>
+    `<button class="tab${i===mesSerie?' active':''}" onclick="mesSerie=${i};renderMensal()">${sq(x.color)}${x.nome}</button>`).join('') + '</div>'+
+    (ehCDI?'':`<div class="legend"><span class="legend-item">${sq(s.color)}${s.nome}</span><span class="legend-item">${sq('#5c6680')}CDI do mes</span></div>`);
+  const rs = rentMensal(s.hist), rc = rentMensal(RF.filter(h=>h.dt<=ULTIMA_DT));
+  const meses = Object.keys(rentMensal(CARTV)).sort();
+  const val = (m,k)=>m[k]===undefined?null:m[k];
+  const barra = {borderRadius:4,maxBarThickness:34,categoryPercentage:0.78,barPercentage:0.92};
+  const datasets = [Object.assign({label:s.nome,data:meses.map(k=>val(rs,k)),backgroundColor:s.color},barra)];
+  if(!ehCDI) datasets.push(Object.assign({label:'CDI',data:meses.map(k=>val(rc,k)),backgroundColor:'#5c6680'},barra));
+  if(mainChart) mainChart.destroy();
+  mainChart = new Chart(document.getElementById('mainChart'),{
+    type:'bar', data:{labels:meses.map(k=>MESES[Number(k.slice(5))-1]),datasets}, plugins:[rotuloBarras],
+    options:{responsive:true,maintainAspectRatio:false,
+      interaction:{mode:'index',intersect:false},
+      plugins:{legend:{display:false},tooltip:{callbacks:{
+        title:items=>{ const k=meses[items[0].dataIndex];
+          return MESES[Number(k.slice(5))-1]+'/'+k.slice(0,4)+(k===ULTIMA_DT.slice(0,7)?' (ate '+fmtDtBR(ULTIMA_DT)+')':''); },
+        label:ctx=>`  ${ctx.dataset.label}: ${ctx.parsed.y===null?'—':fmtNum(ctx.parsed.y,2)+'%'}`,
+        afterBody:items=>{
+          const k = meses[items[0].dataIndex];
+          if(ehCDI || rs[k]===undefined || rc[k]===undefined) return '';
+          return 'Diferenca p/ CDI: '+fmtNum(rs[k]-rc[k],2)+' p.p.';
+        },
+      }}},
+      scales:{
+        x:{ticks:{autoSkip:false,maxRotation:0,color:'#8892a8',font:{size:10}},grid:{display:false}},
+        y:{grace:'10%',ticks:{color:'#8892a8',font:{size:12},callback:v=>fmtNum(v,1)+'%'},
+           grid:{color:c=>c.tick.value===0?'rgba(255,255,255,0.28)':'rgba(255,255,255,0.04)'}},
+      },
+    },
+  });
+}
+
 const TAB_INFO = {
+  mensal: 'Rentabilidade de cada mes (variacoes diarias compostas), ao lado do CDI do mesmo mes. O mes corrente vai ate '+fmtDtBR(ULTIMA_DT)+'.',
   vol: 'Volatilidade anualizada das variacoes diarias numa janela movel de '+JANELA_VOL+' dias uteis. '+
        'Aparece a partir do '+(JANELA_VOL+1)+'o dia util do ano. Quanto mais alta, mais o valor oscila.',
   dd:  'Distancia do maior valor ja atingido no ano (0% = no pico). Abaixo do grafico, as 5 maiores quedas e quanto tempo levou para recuperar.',
 };
 function setTab(tab){
   curTab=tab;
-  const TABS=['acum','patrim','diario','vol','dd'];
+  const TABS=['acum','patrim','diario','mensal','vol','dd'];
   document.querySelectorAll('.cbox .tab-row .tab').forEach((b,i)=>{
     if(i<TABS.length) b.classList.toggle('active',TABS[i]===tab);
   });
   const cal = tab==='diario';
   document.getElementById('calDiario').style.display = cal?'block':'none';
   document.getElementById('mainWrap').style.display  = cal?'none':'block';
-  document.getElementById('legend').style.display    = cal?'none':'flex';
+  document.getElementById('legend').style.display    = (cal||tab==='mensal')?'none':'flex';
+  document.getElementById('mesSel').style.display    = tab==='mensal'?'block':'none';
   const info = document.getElementById('tabInfo');
   info.textContent = TAB_INFO[tab]||''; info.style.display = TAB_INFO[tab]?'block':'none';
   document.getElementById('ddLista').style.display = tab==='dd'?'block':'none';
   if(cal){ renderCal(); return; }
+  if(tab==='mensal'){ renderMensal(); return; }
   if(tab==='dd') renderDDLista();
   renderMain(tab);
 }
